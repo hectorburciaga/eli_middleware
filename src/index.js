@@ -4,7 +4,7 @@ import helmet       from 'helmet';
 import cors         from 'cors';
 import rateLimit    from 'express-rate-limit';
 import { requireAuth }    from './middleware/auth.js';
-import orchestrateRoutes  from './routes/orchestrate.js';
+import orchestrateRoutes, { MODEL } from './routes/orchestrate.js';
 import authRoutes         from './routes/auth.js';
 import erpRoutes          from './routes/erp.js';
 import analyticsRoutes    from './routes/analytics.js';
@@ -68,6 +68,6 @@ app.use((err, req, res, next) => {
 app.listen(PORT, () => {
   console.log(`\n✓ Middleware orchestrator running on port ${PORT}`);
   console.log(`  Backend API : ${process.env.BACKEND_URL}`);
-  console.log(`  Model       : ${process.env.ANTHROPIC_MODEL || 'claude-sonnet-4-20250514'}`);
+  console.log(`  Model       : ${MODEL}`);
   console.log(`  Origins     : ${ORIGINS.join(', ')}`);
 });
