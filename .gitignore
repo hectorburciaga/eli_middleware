@@ -1,14 +1,12 @@
-cat > .gitignore << 'EOF'
-__pycache__/
-*.py[cod]
-*.egg-info/
-.eggs/
-dist/
-build/
+# Dependencies
 node_modules/
-.DS_Store
-*.log
-site_config.json
-EOF
+
+# Environment files (secrets). Keep the example tracked.
 .env
-src/.DS_Store
+.env.*
+!.env.example
+
+# Logs and OS files
+*.log
+npm-debug.log*
+.DS_Store
