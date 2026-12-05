@@ -1,6 +1,7 @@
 import fetch from 'node-fetch';
 import * as backend from '../lib/backendClient.js';
 import { checkFrappeRequest, FrappeGuardError } from '../lib/frappeGuard.js';
+import { frappeErrorMessage } from '../lib/frappeErrors.js';
 
 /**
  * Frappe/ERPNext connector.
@@ -125,7 +126,7 @@ export async function frappeFetch(baseUrl, apiKey, apiSecret, path, options = {}
 
   if (!res.ok) {
     const err = await res.json().catch(() => ({ message: res.statusText }));
-    throw new Error(err.message || `Frappe error ${res.status}`);
+    throw new Error(frappeErrorMessage(err, res.status));
   }
 
   return res.json();
