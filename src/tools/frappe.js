@@ -1,5 +1,6 @@
 import fetch from 'node-fetch';
 import * as backend from '../lib/backendClient.js';
+import { checkFrappeRequest, FrappeGuardError } from '../lib/frappeGuard.js';
 
 /**
  * Frappe/ERPNext connector.
@@ -88,6 +89,9 @@ export const DOCTYPE_REGISTRY = [
   // },
 ];
 
+// Doctypes ELI may read. Writes are limited separately in lib/frappeGuard.js.
+export const READ_DOCTYPES = new Set(DOCTYPE_REGISTRY.map(e => e.doctype));
+
 // ── Helpers ───────────────────────────────────────────────────────────────────
 function relativeDate(days) {
   const d = new Date();
@@ -105,7 +109,10 @@ async function getConnectionConfig(connectionId) {
   }
 }
 
-async function frappeFetch(baseUrl, apiKey, apiSecret, path, options = {}) {
+export async function frappeFetch(baseUrl, apiKey, apiSecret, path, options = {}) {
+  // Every Frappe request passes the guard first. Do not bypass it.
+  checkFrappeRequest({ method: options.method, path, body: options.body }, READ_DOCTYPES);
+
   const res = await fetch(`${baseUrl}${path}`, {
     ...options,
     headers: {
@@ -185,29 +192,39 @@ export async function fetchOne(connectionId, doctypeId) {
 }
 
 /**
- * Create a record in Frappe.
- * Only called after write authorization is confirmed (Phase 4).
+ * Create a draft (docstatus 0) in Frappe.
+ * Only call after a human has approved the write. The guard limits the
+ * doctype and refuses anything that is not a draft.
  */
 export async function createRecord(connectionId, doctype, data) {
   const config = await getConnectionConfig(connectionId);
   if (!config) throw new Error(`Connection '${connectionId}' not configured.`);
 
-  return frappeFetch(config.url, config.api_key, config.secret,
+  const result = await frappeFetch(config.url, config.api_key, config.secret,
     `/api/resource/${encodeURIComponent(doctype)}`,
     { method: 'POST', body: data }
   );
+  if (result?.data?.docstatus !== 0) {
+    console.error(`[frappe] ${doctype} ${result?.data?.name} was created with docstatus ${result?.data?.docstatus}`);
+  }
+  return result;
 }
 
 /**
- * Update a record in Frappe.
- * Only called after write authorization is confirmed (Phase 4).
+ * Update a draft in Frappe.
+ * Only call after a human has approved the write. Re-reads the document
+ * first and refuses if it is no longer a draft (someone submitted or
+ * cancelled it since the write was proposed).
  */
 export async function updateRecord(connectionId, doctype, name, data) {
   const config = await getConnectionConfig(connectionId);
   if (!config) throw new Error(`Connection '${connectionId}' not configured.`);
 
-  return frappeFetch(config.url, config.api_key, config.secret,
-    `/api/resource/${encodeURIComponent(doctype)}/${encodeURIComponent(name)}`,
-    { method: 'PUT', body: data }
-  );
+  const path    = `/api/resource/${encodeURIComponent(doctype)}/${encodeURIComponent(name)}`;
+  const current = await frappeFetch(config.url, config.api_key, config.secret, path);
+  if (current?.data?.docstatus !== 0) {
+    throw new FrappeGuardError(`${doctype} ${name} is not a draft (docstatus ${current?.data?.docstatus})`);
+  }
+
+  return frappeFetch(config.url, config.api_key, config.secret, path, { method: 'PUT', body: data });
 }

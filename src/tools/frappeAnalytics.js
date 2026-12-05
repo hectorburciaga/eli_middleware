@@ -1,5 +1,5 @@
-import fetch from 'node-fetch';
 import * as backend from '../lib/backendClient.js';
+import { frappeFetch } from './frappe.js';
 
 /**
  * Frappe analytics layer.
@@ -18,20 +18,6 @@ async function getConnectionConfig(connectionId) {
     if (!conn || conn.status !== 'configured') return null;
     return conn.config;
   } catch { return null; }
-}
-
-async function frappeFetch(baseUrl, apiKey, apiSecret, path) {
-  const res = await fetch(`${baseUrl}${path}`, {
-    headers: {
-      'Content-Type':  'application/json',
-      'Authorization': `token ${apiKey}:${apiSecret}`,
-    },
-  });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({ message: res.statusText }));
-    throw new Error(err.message || `Frappe error ${res.status}`);
-  }
-  return res.json();
 }
 
 // Fetch raw records with flexible filters and fields
