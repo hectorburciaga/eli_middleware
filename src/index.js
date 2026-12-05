@@ -4,17 +4,18 @@ import helmet       from 'helmet';
 import cors         from 'cors';
 import rateLimit    from 'express-rate-limit';
 import { requireAuth }    from './middleware/auth.js';
-import orchestrateRoutes, { MODEL } from './routes/orchestrate.js';
+import orchestrateRoutes, { MODEL, ERP_PROPOSALS_ENABLED } from './routes/orchestrate.js';
 import authRoutes         from './routes/auth.js';
 import erpRoutes          from './routes/erp.js';
 import analyticsRoutes    from './routes/analytics.js';
 import metabaseRoutes     from './routes/metabase.js';
+import internalRoutes     from './routes/internal.js';
 
 const PORT    = process.env.PORT    || 3002;
 const ORIGINS = (process.env.ALLOWED_ORIGINS || 'http://localhost:3000').split(',').map(s => s.trim());
 
 // ── Validate required env vars ────────────────────────────────────────────────
-const required = ['ANTHROPIC_API_KEY', 'BACKEND_URL', 'BACKEND_PIN', 'MIDDLEWARE_SECRET'];
+const required = ['ANTHROPIC_API_KEY', 'BACKEND_URL', 'ELI_SERVICE_KEY', 'MIDDLEWARE_SECRET'];
 for (const key of required) {
   if (!process.env[key]) {
     console.error(`✗ Missing required env var: ${key}`);
@@ -40,6 +41,9 @@ app.use(rateLimit({
 
 // ── Public routes ─────────────────────────────────────────────────────────────
 app.use('/auth', authRoutes);          // POST /auth/token
+
+// ── Internal (backend → middleware; local requests with X-ELI-Service-Key) ────
+app.use('/internal', internalRoutes);  // POST /internal/execute-write
 
 // ── Protected routes ──────────────────────────────────────────────────────────
 app.use('/orchestrate', requireAuth, orchestrateRoutes);
@@ -70,4 +74,5 @@ app.listen(PORT, () => {
   console.log(`  Backend API : ${process.env.BACKEND_URL}`);
   console.log(`  Model       : ${MODEL}`);
   console.log(`  Origins     : ${ORIGINS.join(', ')}`);
+  console.log(`  ERP drafts  : ${ERP_PROPOSALS_ENABLED ? 'enabled (propose_write tool on)' : 'disabled (set ENABLE_ERP_PROPOSALS=1)'}`);
 });

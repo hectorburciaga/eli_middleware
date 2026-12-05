@@ -1,25 +1,27 @@
 import fetch from 'node-fetch';
 
 const BACKEND_URL = process.env.BACKEND_URL || 'http://localhost:3001';
-const PIN         = process.env.BACKEND_PIN;
 
 let _token    = null;
 let _tokenExp = 0;
 
 // ── Auth ──────────────────────────────────────────────────────────────────────
+// The middleware logs in with ELI_SERVICE_KEY and gets a 'service' token: it can
+// use the API and propose ERP writes, but it can never approve them. It must not
+// have the human's PIN.
 async function getToken() {
   if (_token && Date.now() < _tokenExp) return _token;
 
-  const res  = await fetch(`${BACKEND_URL}/api/auth/login`, {
+  const res  = await fetch(`${BACKEND_URL}/api/auth/service`, {
     method:  'POST',
     headers: { 'Content-Type': 'application/json' },
-    body:    JSON.stringify({ pin: PIN }),
+    body:    JSON.stringify({ key: process.env.ELI_SERVICE_KEY }),
   });
 
   if (!res.ok) throw new Error(`Backend auth failed: ${res.status}`);
   const { token } = await res.json();
   _token    = token;
-  _tokenExp = Date.now() + 6 * 24 * 60 * 60 * 1000; // refresh 1 day before expiry
+  _tokenExp = Date.now() + 11 * 60 * 60 * 1000; // service tokens last 12h; refresh an hour early
   return token;
 }
 
@@ -71,3 +73,7 @@ export const getSettings = () => call('/api/settings');
 
 // ── Metabase models ───────────────────────────────────────────────────────────
 export const getEnabledMetabaseModels = () => call('/api/metabase-models/enabled');
+
+// ── Pending ERP writes ────────────────────────────────────────────────────────
+export const createPendingWrite = (data) => call('/api/pending-writes', { method: 'POST', body: data });
+export const getPendingWrite    = (id)   => call(`/api/pending-writes/${encodeURIComponent(id)}`);

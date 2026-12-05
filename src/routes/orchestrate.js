@@ -4,13 +4,49 @@ import { buildContext, buildSystemPrompt } from '../lib/context.js';
 import { executeAction }  from '../lib/actions.js';
 import { runQuestion }    from '../tools/metabase.js';
 import * as backend       from '../lib/backendClient.js';
+import { proposeWrite, ProposalError } from '../lib/erpWrites.js';
+import { WRITE_DOCTYPES } from '../lib/frappeGuard.js';
 
 const router = Router();
 const claude = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
 export const MODEL = process.env.ANTHROPIC_MODEL || 'claude-sonnet-5-5';
 
+// The propose_write tool stays off until the frontend can show approvals.
+export const ERP_PROPOSALS_ENABLED = process.env.ENABLE_ERP_PROPOSALS === '1';
+
+const erpConnectionsOf = (ctx) =>
+  (ctx.connections || []).filter(c => c.typeId === 'frappe_erp' && c.status === 'configured')
+    .map(c => ({ id: c.id, label: c.label }));
+
+// The model's only way to write to an ERP. It proposes; a human approves in ELI;
+// the human then reviews and submits the draft in the ERP.
+function proposeWriteTool(erpConnections) {
+  return {
+    name: 'propose_write',
+    description:
+`Propose creating or updating a DRAFT document in an ERP. Nothing is written until the user approves it in ELI. After approval ELI creates the draft, and the user reviews and submits it in the ERP themselves.
+You can never submit, cancel, amend or delete ERP documents, and you must never include docstatus.
+Draftable doctypes: ${[...WRITE_DOCTYPES].join(', ')}.
+ERP connections: ${erpConnections.map(c => `${c.id} = "${c.label}"`).join('; ')}.
+For a Quotation, payload usually needs: quotation_to ("Customer"), party_name (exact customer name), transaction_date (YYYY-MM-DD), items: [{ item_code, qty, rate }]. Use exact customer and item names from the ERP data; if you are not sure of a name, ask the user instead of guessing.
+After proposing, tell the user it is waiting for their approval in ELI.`,
+    input_schema: {
+      type: 'object',
+      properties: {
+        connection_id: { type: 'string', enum: erpConnections.map(c => c.id), description: 'Which ERP to write to' },
+        doctype:       { type: 'string', enum: [...WRITE_DOCTYPES] },
+        action:        { type: 'string', enum: ['create', 'update'] },
+        target_name:   { type: 'string', description: 'Existing document name (update only), e.g. SAL-QTN-2026-00042' },
+        payload:       { type: 'object', description: 'Document fields to set. Never include docstatus.' },
+        summary:       { type: 'string', description: "One or two sentences for the approval screen, in the user's interaction language: what will be created/changed, for whom, and the total." },
+      },
+      required: ['connection_id', 'doctype', 'action', 'payload', 'summary'],
+    },
+  };
+}
+
 // ── Tool definitions sent to Claude ───────────────────────────────────────────
-function buildTools(enabledModels) {
+function buildTools(enabledModels, { erpConnections = [], allowProposals = false } = {}) {
   const tools = [
     // Task mutations
     {
@@ -65,11 +101,29 @@ function buildTools(enabledModels) {
     });
   }
 
+  if (allowProposals && ERP_PROPOSALS_ENABLED && erpConnections.length) {
+    tools.push(proposeWriteTool(erpConnections));
+  }
+
   return tools;
 }
 
 // ── Tool execution ─────────────────────────────────────────────────────────────
-async function executeTool(toolName, toolInput, enabledModels, iLang) {
+async function executeTool(toolName, toolInput, enabledModels, iLang, erpConnections = []) {
+  if (toolName === 'propose_write') {
+    if (!ERP_PROPOSALS_ENABLED) return { success: false, error: 'ERP drafts are disabled.' };
+    try {
+      const pendingWrite = await proposeWrite(toolInput, { erpConnections, createPendingWrite: backend.createPendingWrite });
+      return {
+        success: true,
+        pendingWrite,
+        confirm: `Proposed (id ${pendingWrite.id}). It is waiting for the user's approval in ELI; nothing has been written to the ERP yet.`,
+      };
+    } catch (err) {
+      return { success: false, error: err instanceof ProposalError ? err.message : `Could not save the proposal: ${err.message}` };
+    }
+  }
+
   if (toolName === 'manage_task') {
     const { action, id, changes } = toolInput;
     try {
@@ -124,7 +178,8 @@ router.post('/chat', async (req, res) => {
 
     const system   = buildSystemPrompt(ctx, enabledModels);
     const iLang    = ctx.settings?.interactionLang || 'en';
-    const tools    = buildTools(enabledModels);
+    const erpConns = erpConnectionsOf(ctx);
+    const tools    = buildTools(enabledModels, { erpConnections: erpConns, allowProposals: true });
 
     // Build message history
     const messages = [
@@ -132,8 +187,9 @@ router.post('/chat', async (req, res) => {
       { role: 'user', content: message.trim() },
     ];
 
-    let finalReply   = '';
-    let actionResult = null;
+    let finalReply    = '';
+    let actionResult  = null;
+    const pendingWrites = []; // ERP writes proposed this turn, for the approval UI
 
     // ── Agentic loop — Claude may call tools multiple times ────────────────────
     let loopMessages = [...messages];
@@ -163,8 +219,9 @@ router.post('/chat', async (req, res) => {
         // Execute all requested tools and collect results
         const toolResults = await Promise.all(
           toolUseBlocks.map(async (block) => {
-            const result = await executeTool(block.name, block.input, enabledModels, iLang);
+            const result = await executeTool(block.name, block.input, enabledModels, iLang, erpConns);
             if (block.name === 'manage_task' && result.success) actionResult = result.result;
+            if (block.name === 'propose_write' && result.success) pendingWrites.push(result.pendingWrite);
             return {
               type:        'tool_result',
               tool_use_id: block.id,
@@ -186,8 +243,9 @@ router.post('/chat', async (req, res) => {
     }
 
     res.json({
-      reply:        finalReply,
-      actionResult: actionResult || null,
+      reply:         finalReply,
+      actionResult:  actionResult || null,
+      pendingWrites,
       context: {
         urgentCount:  ctx.summary?.counts?.filter(r => r.priority === 'Urgent').reduce((a, r) => a + r.count, 0) || 0,
         overdueCount: ctx.summary?.overdue?.length || 0,
